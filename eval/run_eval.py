@@ -1,9 +1,15 @@
 ﻿"""Évaluation continue : pose les questions de référence et compare aux réponses attendues."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import yaml
+
+# Ajouter la racine du dépôt au PYTHONPATH (pour importer rag.*)
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 QUESTIONS = Path(__file__).parent / "questions.yaml"
 
