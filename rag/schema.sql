@@ -182,3 +182,13 @@ alter table public.embedding_usage enable row level security;
 alter table versions add column if not exists text_hash text;
 alter table documents add column if not exists duplicate_text boolean not null default false;
 create index if not exists versions_text_hash on versions(text_hash);
+
+create table if not exists document_relations (
+    document_id          text references documents(id) on delete cascade,
+    related_document_id  text references documents(id) on delete cascade,
+    relation_type        text not null default 'related_to',
+    event_key            text,
+    created_at           timestamptz not null default now(),
+    primary key (document_id, related_document_id)
+);
+create index if not exists relations_event on document_relations(event_key);
