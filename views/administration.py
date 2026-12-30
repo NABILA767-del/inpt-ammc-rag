@@ -86,7 +86,6 @@ def show_version(row):
             st.rerun()
 
 
-# st.tabs exécuterait les trois sections à chaque clic. Ici, seule la section affichée s'exécute.
 section = st.segmented_control("Section", ["Suivi", "Ajouter un document", "Synchroniser l'AMMC"], default="Suivi",
                                key="section", label_visibility="collapsed") or "Suivi"
 
@@ -106,7 +105,6 @@ if section == "Suivi":
     condition = {"active": "v.status in ('stored', 'queued', 'processing', 'needs_ocr', 'failed') and not d.reserved",
                  "reserved": "d.reserved", "withdrawn": "d.withdrawn_at is not null and v.status <> 'superseded'",
                  "all": "d.title ilike %(search)s"}[view]
-    # Une seule requête pour toute la liste : chaque version arrive avec son historique et son dernier job.
     rows = db.rows(f"""select v.*, d.title, d.reserved, d.withdrawn_at, d.current_version_id = v.id as active,
                               job.attempts, job.error, job.result,
                               (select string_agg(new_status || to_char(at, ' (HH24:MI:SS)'), ' → ' order by id)
@@ -125,7 +123,7 @@ if section == "Suivi":
 
 if section == "Ajouter un document":
     kind = st.radio("Type", ["Nouveau document", "Nouvelle version"], horizontal=True, label_visibility="collapsed")
-    if kind == "Nouveau document":           # hors du formulaire : les champs « nouveau » s'affichent au choix
+    if kind == "Nouveau document":
         NEW = "new"
         companies = {None: "Aucune", NEW: "➕ Nouvelle société…"} | ui.company_names(db, aliases=True)
         categories = ui.category_names(db) | {NEW: "➕ Nouveau type…"}
@@ -168,10 +166,10 @@ if section == "Ajouter un document":
                 if category == NEW:
                     category = ui.find_category(db, new_category)
                 key = uuid.uuid4().hex[:16]
-                publication = {"id": f"pub-{key}", "title": title.strip(), "category": category, "published_at": published,
-                               "issuers": [{"id": issuer, "evidence": "upload"}] if issuer else []}
+                # Amélioration 1 : pas de publication temporaire → pas de FK sur publications
+                publication = None
                 doc = {"id": f"upload-{key}", "title": title.strip(), "category": category, "issuer_id": issuer,
-                       "publication_id": publication["id"], "origin": "upload"}
+                       "publication_id": None, "origin": "upload"}
             saved = catalogue.register_file(db, ui.storage(settings), doc, file.getvalue(), file.name,
                                             publication=publication, queue=True)
             if saved["result"] in ("new", "new_version"):
@@ -180,6 +178,9 @@ if section == "Ajouter un document":
                     launch("worker.yml")
                 else:
                     st.info("Pour l'indexer : « Lancer le worker », onglet Suivi.")
+            elif saved["result"] == "duplicate_text":
+                twin = db.row("select title from documents where id=%s", (saved["document_id"],))
+                st.info(f"Doublon de texte détecté : même contenu que « {twin['title']} ». Aucun travail à faire.")
             else:
                 twin = db.row("select title, withdrawn_at from documents where id=%s", (saved["document_id"],))
                 hint = " Il est retiré : le restaurer depuis Suivi > Retirés." if twin["withdrawn_at"] else ""
