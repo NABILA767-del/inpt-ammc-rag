@@ -18,9 +18,15 @@ def split_tokens(text, tokenizer, size=260, overlap=40):
 
 
 def extract_pages(data):
+    """Renvoie [(numéro de page, texte), ...]."""
     import pymupdf
     with pymupdf.open(stream=data, filetype="pdf") as pdf:
         return [(number, page.get_text(sort=True)) for number, page in enumerate(pdf, 1)]
+
+
+def extract_text(data):
+    """Texte concaténé de tout le PDF (pour l'empreinte de contenu)."""
+    return "\n".join((text or "") for _, text in extract_pages(data))
 
 
 def check_pages(pages):
