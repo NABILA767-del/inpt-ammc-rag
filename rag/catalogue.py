@@ -1,10 +1,7 @@
 """Enregistrer un fichier, créer un job. Utilisé par les trois sources : dataset, upload, AMMC."""
-import pathlib
 import re
-import tempfile
 import unicodedata
 from rag.identity import file_hash, text_hash
-from rag.ingestion import extract_pages
 
 MAX_FILE_BYTES = 50 * 1024 * 1024        # limite de Supabase Free
 
@@ -71,18 +68,11 @@ def link_publication(conn, publication_id, document_id, source_url, role="attach
 
 def text_hash_of_pdf(data: bytes) -> str:
     """Empreinte du texte normalisé de tout le PDF (une extraction, sans embedding)."""
-    try:
-        pages = extract_pages(data)
-    except TypeError:
-        # extract_pages attend peut-être un chemin plutôt que des octets
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
-            f.write(data)
-            tmp = f.name
-        try:
-            pages = extract_pages(tmp)
-        finally:
-            pathlib.Path(tmp).unlink(missing_ok=True)
-    return text_hash("\n".join(p or "" for p in pages))
+    from rag.ingestion import extract_text
+    text = extract_text(data).strip()
+    if not text:
+        return ""                      # PDF sans texte : pas d'empreinte de contenu
+    return text_hash(text)
 
 
 def register_file(db, storage, doc, data, filename, acquired_at=None, last_modified=None, publication=None, queue=False):
@@ -107,7 +97,7 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
     # --- Amélioration 1 : doublon de texte (PDF différents, même contenu) ---
     t_hash = text_hash_of_pdf(data)
     issuer_id = doc.get("issuer_id")
-    if issuer_id is not None:
+    if issuer_id is not None and t_hash:
         twin_text = db.row(
             """select v.id, v.document_id from versions v
                join documents d on d.id = v.document_id
