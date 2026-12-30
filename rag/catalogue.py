@@ -1,7 +1,10 @@
 """Enregistrer un fichier, créer un job. Utilisé par les trois sources : dataset, upload, AMMC."""
+import pathlib
 import re
+import tempfile
 import unicodedata
-from rag.identity import file_hash
+from rag.identity import file_hash, text_hash
+from rag.ingestion import extract_pages
 
 MAX_FILE_BYTES = 50 * 1024 * 1024        # limite de Supabase Free
 
@@ -66,12 +69,29 @@ def link_publication(conn, publication_id, document_id, source_url, role="attach
                  (publication_id, document_id, source_url, role))
 
 
+def text_hash_of_pdf(data: bytes) -> str:
+    """Empreinte du texte normalisé de tout le PDF (une extraction, sans embedding)."""
+    try:
+        pages = extract_pages(data)
+    except TypeError:
+        # extract_pages attend peut-être un chemin plutôt que des octets
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+            f.write(data)
+            tmp = f.name
+        try:
+            pages = extract_pages(tmp)
+        finally:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+    return text_hash("\n".join(p or "" for p in pages))
+
+
 def register_file(db, storage, doc, data, filename, acquired_at=None, last_modified=None, publication=None, queue=False):
     """Range un fichier et crée le document ou sa nouvelle version.
     Avec queue=True, le job naît dans la même transaction : jamais de document enregistré puis oublié.
 
     Renvoie {"result", "document_id", "version_id"} avec result =
-    new, new_version, unchanged (mêmes octets, même document) ou duplicate (mêmes octets, autre document)."""
+    new, new_version, unchanged (mêmes octets, même document), duplicate (mêmes octets, autre document)
+    ou duplicate_text (texte identique, autre PDF)."""
     if not data.startswith(b"%PDF"):
         raise ValueError("Ce fichier n'est pas un PDF")
     if len(data) > MAX_FILE_BYTES:
@@ -83,6 +103,31 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
     twin = db.row("select * from versions where sha256=%s and document_id<>%s order by id limit 1", (sha, doc["id"]))
     if twin:
         return {"result": "duplicate", "document_id": twin["document_id"], "version_id": twin["id"]}
+
+    # --- Amélioration 1 : doublon de texte (PDF différents, même contenu) ---
+    t_hash = text_hash_of_pdf(data)
+    issuer_id = doc.get("issuer_id")
+    if issuer_id is not None:
+        twin_text = db.row(
+            """select v.id, v.document_id from versions v
+               join documents d on d.id = v.document_id
+               where v.text_hash = %s and d.issuer_id = %s and d.id <> %s
+               order by v.id limit 1""",
+            (t_hash, issuer_id, doc["id"]),
+        )
+        if twin_text:
+            with db.transaction() as conn:
+                conn.execute(
+                    """insert into documents (id, title, category, issuer_id, publication_id,
+                                              source_url, origin, event_stage, reserved, duplicate_text)
+                       values (%(id)s, %(title)s, %(category)s, %(issuer_id)s, %(publication_id)s,
+                               %(source_url)s, %(origin)s, %(event_stage)s, %(reserved)s, true)
+                       on conflict (id) do update set duplicate_text = true""",
+                    {"category": None, "issuer_id": issuer_id, "publication_id": None,
+                     "source_url": None, "reserved": False,
+                     "event_stage": event_stage(doc["title"]), **doc},
+                )
+            return {"result": "duplicate_text", "document_id": doc["id"], "version_id": twin_text["id"]}
 
     folder = str(doc.get("issuer_id") or "ammc")
     path = f"{folder}/{sha[:12]}_{re.sub(r'[^A-Za-z0-9._-]+', '_', filename)[-80:]}"
@@ -97,12 +142,13 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
                         on conflict (id) do nothing""",
                      {"category": None, "issuer_id": None, "publication_id": None, "source_url": None,
                       "reserved": False, "event_stage": event_stage(doc["title"]), **doc})
-        version = conn.execute("""insert into versions (document_id, number, sha256, storage_path, size_bytes,
+        version = conn.execute("""insert into versions (document_id, number, sha256, text_hash, storage_path, size_bytes,
                                                         acquired_at, last_modified)
-                                  values (%s, %s, %s, %s, %s, coalesce(%s, now()), %s) returning id""",
-                               (doc["id"], (latest["number"] if latest else 0) + 1, sha, path, len(data),
+                                  values (%s, %s, %s, %s, %s, %s, coalesce(%s, now()), %s) returning id""",
+                               (doc["id"], (latest["number"] if latest else 0) + 1, sha, t_hash, path, len(data),
                                 acquired_at, last_modified)).fetchone()
-        if queue:
+        dup = conn.execute("select duplicate_text from documents where id=%s", (doc["id"],)).fetchone()
+        if queue and not (dup and dup["duplicate_text"]):
             create_job(conn, version["id"])
     return {"result": "new_version" if latest else "new", "document_id": doc["id"], "version_id": version["id"]}
 
