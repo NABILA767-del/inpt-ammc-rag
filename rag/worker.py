@@ -104,9 +104,16 @@ class Worker:
                                  from versions v join documents d on d.id = v.document_id
                                  left join publications p on p.id = d.publication_id
                                  where v.id=%s""", (job["version_id"],))
-        # Amélioration 1 : ne jamais activer un doublon de texte
+        # Amélioration 1 : ne jamais activer un doublon de texte.
+        # On clôt le job en 'done' avec error='duplicate_text' et on laisse la version en 'stored'
+        # (statut valide) : aucune activation, aucun embedding.
         if version["duplicate_text"]:
-            self._finish(job, "done", "duplicate_text", attempts=job["attempts"])
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "update jobs set status='done', error='duplicate_text', result=%s, finished_at=now() where id=%s",
+                    (Jsonb({"seconds": self.seconds}), job["id"]),
+                )
+                conn.execute("update versions set status='stored' where id=%s", (version["id"],))
             return
         # Job repris trop tard : document retiré, ou version plus récente déjà active.
         if version["withdrawn_at"] or (version["active_number"] or 0) > version["number"]:
