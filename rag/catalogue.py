@@ -70,9 +70,7 @@ def text_hash_of_pdf(data: bytes) -> str:
     """Empreinte du texte normalisé de tout le PDF (une extraction, sans embedding)."""
     from rag.ingestion import extract_text
     text = extract_text(data).strip()
-    if not text:
-        return ""                      # PDF sans texte : pas d'empreinte de contenu
-    return text_hash(text)
+    return text_hash(text) if text else ""
 
 
 def register_file(db, storage, doc, data, filename, acquired_at=None, last_modified=None, publication=None, queue=False):
@@ -86,17 +84,23 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
         raise ValueError("Ce fichier n'est pas un PDF")
     if len(data) > MAX_FILE_BYTES:
         raise ValueError("Fichier trop volumineux : 50 Mo maximum")
+
+    # --- Amélioration 1 : calcul du text_hash AVANT les contrôles SHA ---
+    t_hash = text_hash_of_pdf(data)
+    issuer_id = doc.get("issuer_id")
+
+    # 1. Même document, mêmes octets → unchanged
     sha = file_hash(data)
     latest = db.row("select * from versions where document_id=%s order by number desc limit 1", (doc["id"],))
     if latest and latest["sha256"] == sha:
         return {"result": "unchanged", "document_id": doc["id"], "version_id": latest["id"]}
+
+    # 2. Autre document, mêmes octets → duplicate
     twin = db.row("select * from versions where sha256=%s and document_id<>%s order by id limit 1", (sha, doc["id"]))
     if twin:
         return {"result": "duplicate", "document_id": twin["document_id"], "version_id": twin["id"]}
 
-    # --- Amélioration 1 : doublon de texte (PDF différents, même contenu) ---
-    t_hash = text_hash_of_pdf(data)
-    issuer_id = doc.get("issuer_id")
+    # 3. Autre document, même TEXTE → duplicate_text (pas de document créé, pas de job)
     if issuer_id is not None and t_hash:
         twin_text = db.row(
             """select v.id, v.document_id from versions v
@@ -106,22 +110,12 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
             (t_hash, issuer_id, doc["id"]),
         )
         if twin_text:
-            with db.transaction() as conn:
-                conn.execute(
-                    """insert into documents (id, title, category, issuer_id, publication_id,
-                                              source_url, origin, event_stage, reserved, duplicate_text)
-                       values (%(id)s, %(title)s, %(category)s, %(issuer_id)s, %(publication_id)s,
-                               %(source_url)s, %(origin)s, %(event_stage)s, %(reserved)s, true)
-                       on conflict (id) do update set duplicate_text = true""",
-                    {"category": None, "issuer_id": issuer_id, "publication_id": None,
-                     "source_url": None, "reserved": False,
-                     "event_stage": event_stage(doc["title"]), **doc},
-                )
-            return {"result": "duplicate_text", "document_id": doc["id"], "version_id": twin_text["id"]}
+            return {"result": "duplicate_text", "document_id": twin_text["document_id"], "version_id": twin_text["id"]}
 
-    folder = str(doc.get("issuer_id") or "ammc")
+    # 4. Nouveau document ou nouvelle version
+    folder = str(issuer_id or "ammc")
     path = f"{folder}/{sha[:12]}_{re.sub(r'[^A-Za-z0-9._-]+', '_', filename)[-80:]}"
-    storage.save(path, data)             # le fichier d'abord : jamais de version sans fichier
+    storage.save(path, data)
     with db.transaction() as conn:
         if publication:
             save_publication(conn, publication)
@@ -137,8 +131,7 @@ def register_file(db, storage, doc, data, filename, acquired_at=None, last_modif
                                   values (%s, %s, %s, %s, %s, %s, coalesce(%s, now()), %s) returning id""",
                                (doc["id"], (latest["number"] if latest else 0) + 1, sha, t_hash, path, len(data),
                                 acquired_at, last_modified)).fetchone()
-        dup = conn.execute("select duplicate_text from documents where id=%s", (doc["id"],)).fetchone()
-        if queue and not (dup and dup["duplicate_text"]):
+        if queue:
             create_job(conn, version["id"])
     return {"result": "new_version" if latest else "new", "document_id": doc["id"], "version_id": version["id"]}
 
