@@ -30,13 +30,14 @@ def next_status(attempts):
 
 
 def claim_job(db):
-    """Prend un job en attente, ou un job abandonné par un worker interrompu."""
+    """Prend un job en attente, ou un job abandonné par un worker interrompu.
+    Amélioration 1 : ignore les documents marqués duplicate_text."""
     with db.transaction() as conn:
         return conn.execute(f"""
             update jobs set status='running', attempts=attempts+1, heartbeat_at=now(), error=null
             where id = (select j.id from jobs j
                         join versions v on v.id = j.version_id join documents d on d.id = v.document_id
-                        where not d.reserved and (j.status = 'queued' or
+                        where not d.reserved and not d.duplicate_text and (j.status = 'queued' or
                               (j.status = 'running' and j.heartbeat_at < now() - interval '{STALE}'))
                         order by j.id limit 1 for update of j skip locked)
             returning *""").fetchone()
@@ -98,11 +99,15 @@ class Worker:
     def process(self, job):
         self.seconds = {}
         version = self.db.row("""select v.*, d.issuer_id, d.category, d.current_version_id, d.title, d.withdrawn_at,
-                                        p.published_at, p.reporting_year,
+                                        d.duplicate_text, p.published_at, p.reporting_year,
                                         (select number from versions where id = d.current_version_id) as active_number
                                  from versions v join documents d on d.id = v.document_id
                                  left join publications p on p.id = d.publication_id
                                  where v.id=%s""", (job["version_id"],))
+        # Amélioration 1 : ne jamais activer un doublon de texte
+        if version["duplicate_text"]:
+            self._finish(job, "done", "duplicate_text", attempts=job["attempts"])
+            return
         # Job repris trop tard : document retiré, ou version plus récente déjà active.
         if version["withdrawn_at"] or (version["active_number"] or 0) > version["number"]:
             self.skip(job, version)
