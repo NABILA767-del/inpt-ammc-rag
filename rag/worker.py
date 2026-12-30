@@ -55,7 +55,8 @@ class Worker:
         self.token_budget, self.sleep = token_budget, sleep
         self.recent = []                                  # (instant, tokens) de la dernière minute
         self.seconds = {}                                 # durée de chaque étape du job en cours
-
+        self.ocr_enabled = os.getenv("OCR_ENABLED", "false").lower() == "true"
+        
     @contextmanager
     def stage(self, name):
         """Mesure une étape. En cas d'erreur, la dernière étape notée est celle qui a échoué."""
@@ -128,6 +129,17 @@ class Worker:
             pages = extract_pages(data)
         with self.stage("quality"):
             readable, ocr_pages = check_pages(pages)
+            
+        if ocr_pages and self.ocr_enabled:
+            with self.stage("ocr"):
+                from rag.ocr import ocr_pages as run_ocr
+                extracted = run_ocr(data, ocr_pages)
+                readable = sorted(
+                    list(readable) + [(p, t) for p, t in extracted.items() if t and t.strip()],
+                    key=lambda x: x[0],
+                )
+                ocr_pages = [p for p, t in extracted.items() if not (t and t.strip())]
+                
         with self.stage("chunking"):
             chunks = build_chunks(version["document_id"], readable, self.tokenizer)
         with self.stage("saving"):
