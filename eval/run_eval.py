@@ -6,7 +6,6 @@ from pathlib import Path
 
 import yaml
 
-# Ajouter la racine du dépôt au PYTHONPATH (pour importer rag.*)
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -22,9 +21,12 @@ def score(answer: str, expected: str) -> bool:
     return expected.lower() in (answer or "").lower()
 
 
-def run_one(question: dict) -> dict:
+def run_one(question: dict, retriever, llm, router_llm) -> dict:
     from rag.conversation import rag_turn
-    answer = rag_turn(question["question"])
+    result = rag_turn(question["question"], [], retriever, llm,
+                      top_k=6, mode="dense", filters=None,
+                      router_llm=router_llm, use_router=True, rerank=False)
+    answer = result["answer"]
     ok = score(answer, question["attendu"])
     return {
         "id": question["id"],
@@ -32,6 +34,7 @@ def run_one(question: dict) -> dict:
         "attendu": question["attendu"],
         "answer": (answer or "")[:300],
         "ok": ok,
+        "route": result.get("route"),
     }
 
 
@@ -40,8 +43,12 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
+    import ui
+    settings = ui.load_settings()
+    retriever, llm, router_llm = ui.assistant(settings)
+
     questions = load_questions()
-    results = [run_one(q) for q in questions]
+    results = [run_one(q, retriever, llm, router_llm) for q in questions]
     passed = sum(1 for r in results if r["ok"])
     total = len(results)
 
