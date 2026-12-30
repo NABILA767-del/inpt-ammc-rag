@@ -1,0 +1,35 @@
+﻿# Jeu de questions de référence pour l'évaluation continue.
+- id: oumejrane_avant
+  question: "Où en est la cession de la mine d'Oumejrane par Managem ?"
+  attendu: "octobre 2024"
+  source: "CP_Managem_cession_compagnie_miniere_Oumejrane.pdf"
+  page: 1
+
+- id: oumejrane_apres
+  question: "Qui a acheté la mine d'Oumejrane, à quelle date et pour quel montant ?"
+  attendu: "finalisée"
+  source: "communiqué de finalisation"
+  page: 1
+
+- id: maroc_telecom_non_ajuste
+  question: "Quel est le résultat net part du groupe non ajusté de Maroc Telecom en 2025 ?"
+  attendu: "6 968"
+  source: "Maroc_Telecom_2025.pdf"
+  page: 1
+
+- id: fictivia_v1
+  question: "Quel est le chiffre d'affaires 2025 de Fictivia Énergie ?"
+  attendu: "412"
+  source: "rapport_fictif_v1.pdf"
+  page: 2
+
+- id: fictivia_v2
+  question: "Quel est le chiffre d'affaires 2025 de Fictivia Énergie ?"
+  attendu: "438"
+  source: "rapport_fictif_v2.pdf"
+  page: 3
+
+- id: fictivia_retrait
+  question: "Quel est le chiffre d'affaires 2025 de Fictivia Énergie ?"
+  attendu: "Information absente du corpus."
+  source: "(document retiré)"
