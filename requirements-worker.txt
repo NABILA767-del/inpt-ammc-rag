@@ -8,5 +8,7 @@ transformers==4.56.2
 selectolax==1.0.2
 gdown==7.0.1
 httpx
+pytesseract
+pdf2image
 python-dotenv==1.1.1
 numpy==2.2.6
