@@ -25,7 +25,7 @@ def run_one(question: dict, retriever, llm, router_llm) -> dict:
     from rag.conversation import rag_turn
     result = rag_turn(question["question"], [], retriever, llm,
                       top_k=6, mode="dense", filters=None,
-                      router_llm=router_llm, use_router=True, rerank=False)
+                      router_llm=None, use_router=False, rerank=False)
     answer = result["answer"]
     ok = score(answer, question["attendu"])
     return {
