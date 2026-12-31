@@ -1,7 +1,9 @@
-﻿"""Évaluation continue : pose les questions de référence et compare aux réponses attendues."""
+"""Évaluation continue : pose les questions de référence et compare aux réponses attendues."""
 import argparse
 import json
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -17,11 +19,22 @@ def load_questions():
     return yaml.safe_load(QUESTIONS.read_text(encoding="utf-8"))
 
 
-def score(answer: str, expected: str) -> bool:
-    return expected.lower() in (answer or "").lower()
+def normalize(text: str) -> str:
+    """Normalise espaces (y compris insécables) et casse."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = text.replace("\u00a0", " ").replace("\u202f", " ")
+    return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def run_one(question: dict, retriever, llm, router_llm) -> dict:
+def score(answer: str, expected) -> bool:
+    """`expected` peut être une chaîne ou une liste de chaînes acceptées."""
+    answer_n = normalize(answer)
+    if isinstance(expected, list):
+        return any(normalize(e) in answer_n for e in expected)
+    return normalize(expected) in answer_n
+
+
+def run_one(question: dict, retriever, llm) -> dict:
     from rag.conversation import rag_turn
     result = rag_turn(question["question"], [], retriever, llm,
                       top_k=6, mode="dense", filters=None,
@@ -45,10 +58,10 @@ def main():
 
     import ui
     settings = ui.load_settings()
-    retriever, llm, router_llm = ui.assistant(settings)
+    retriever, llm, _ = ui.assistant(settings)
 
     questions = load_questions()
-    results = [run_one(q, retriever, llm, router_llm) for q in questions]
+    results = [run_one(q, retriever, llm) for q in questions]
     passed = sum(1 for r in results if r["ok"])
     total = len(results)
 
